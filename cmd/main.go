@@ -12,10 +12,10 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
-	"github.com/Endea4/studExE4-shared/config"
+	"github.com/Endea4/studExE4-api-gateway/internal/shared/config"
 	"github.com/google/uuid"
-	"github.com/Endea4/studExE4-shared/pricing"
-	"github.com/Endea4/studExE4-shared/auth"
+	"github.com/Endea4/studExE4-api-gateway/internal/shared/pricing"
+	"github.com/Endea4/studExE4-api-gateway/internal/shared/auth"
 
 	_ "github.com/Endea4/studExE4-api-gateway/docs"
 	swaggerFiles "github.com/swaggo/files"
@@ -104,6 +104,7 @@ var (
 	tripProxy     gin.HandlerFunc
 	matchingProxy gin.HandlerFunc
 	ratingProxy   gin.HandlerFunc
+	messageProxy  gin.HandlerFunc
 )
 
 // @title StudEx API Gateway
@@ -119,11 +120,13 @@ func main() {
 	tripSvc := config.GetEnv("TRIP_SERVICE_URL", "http://localhost:9085")
 	matchingSvc := config.GetEnv("MATCHING_SERVICE_URL", "http://localhost:9084")
 	ratingSvc := config.GetEnv("RATING_SERVICE_URL", "http://localhost:9087")
+	messageSvc := config.GetEnv("MESSAGE_SERVICE_URL", "http://localhost:9091")
 	userProxy = newProxy(userSvc)
 	locationProxy = newProxy(locationSvc)
 	tripProxy = newProxy(tripSvc)
 	matchingProxy = newProxy(matchingSvc)
 	ratingProxy = newProxy(ratingSvc)
+	messageProxy = newProxy(messageSvc)
 
 	r := gin.Default()
 
@@ -188,6 +191,9 @@ func main() {
 	r.Any("/pending-ratings", ratingProxy)
 	r.Any("/reputation/*path", ratingProxy)
 	r.Any("/reputation", ratingProxy)
+	// Chat routes trigger paid WhatsApp sends — require a valid driver token.
+	r.Any("/messages/*path", requireAuth(), messageProxy)
+	r.Any("/messages", requireAuth(), messageProxy)
 
 	// Bot admin proxy
 	botURL := config.GetEnv("WHATSAPP_BOT_URL", "http://localhost:9088")
@@ -347,6 +353,24 @@ func rematchBFF(c *gin.Context, matchingSvc, tripSvc string) {
 		"request_id":  matchResp["request_id"],
 		"status":      "searching",
 	})
+}
+
+// requireAuth rejects requests without a valid Bearer JWT. Used to protect
+// routes that trigger side effects / cost (e.g. chat messages that fan out to
+// the customer's WhatsApp).
+func requireAuth() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		h := c.GetHeader("Authorization")
+		if len(h) <= 7 || h[:7] != "Bearer " {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "authorization required"})
+			return
+		}
+		if _, err := auth.ValidateJWT(h[7:]); err != nil {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid token"})
+			return
+		}
+		c.Next()
+	}
 }
 
 // ─── BFF: Driver routes (merged from driver-service into user-service) ───
