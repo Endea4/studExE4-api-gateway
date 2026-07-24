@@ -174,7 +174,7 @@ func main() {
 	r.Any("/auth/*path", userProxy)
 	r.Any("/auth", userProxy)
 
-	registerDriverBFF(r, userSvc, ratingSvc)
+	registerDriverBFF(r, userSvc, ratingSvc, tripSvc)
 
 	r.Any("/location/*path", locationProxy)
 	r.Any("/location", locationProxy)
@@ -375,18 +375,25 @@ func requireAuth() gin.HandlerFunc {
 
 // ─── BFF: Driver routes (merged from driver-service into user-service) ───
 
+// phoneFromRequest resolves the caller's phone number from their bearer token.
+//
+// The ?phone= query parameter used to be trusted on its own, which let anyone
+// read or modify any driver's data just by guessing a phone number. It is now
+// only honoured when it matches the authenticated identity, so existing callers
+// that still pass it keep working while the bypass is closed.
 func phoneFromRequest(c *gin.Context) string {
-	if phone := c.Query("phone"); phone != "" {
-		return phone
-	}
 	authHeader := c.GetHeader("Authorization")
-	if len(authHeader) > 7 && authHeader[:7] == "Bearer " {
-		claims, err := auth.ValidateJWT(authHeader[7:])
-		if err == nil && claims.Phone != "" {
-			return claims.Phone
-		}
+	if len(authHeader) <= 7 || authHeader[:7] != "Bearer " {
+		return ""
 	}
-	return ""
+	claims, err := auth.ValidateJWT(authHeader[7:])
+	if err != nil || claims.Phone == "" {
+		return ""
+	}
+	if phone := c.Query("phone"); phone != "" && phone != claims.Phone {
+		return ""
+	}
+	return claims.Phone
 }
 
 func resolveUserID(userSvc, phone string) string {
@@ -403,7 +410,7 @@ func resolveUserID(userSvc, phone string) string {
 	return phone
 }
 
-func registerDriverBFF(r *gin.Engine, userSvc, ratingSvc string) {
+func registerDriverBFF(r *gin.Engine, userSvc, ratingSvc, tripSvc string) {
 	r.POST("/drivers/auth", func(c *gin.Context) {
 		var req struct {
 			Phone    string `json:"phone" binding:"required"`
@@ -651,9 +658,47 @@ func registerDriverBFF(r *gin.Engine, userSvc, ratingSvc string) {
 			return
 		}
 		userID := resolveUserID(userSvc, phone)
-		c.Request.URL.Path = "/pending-ratings/" + userID
-		c.Request.URL.RawQuery = "role=driver"
-		ratingProxy(c)
+
+		// Fetch the raw pending ratings, then enrich each one with trip
+		// context (route, service type) and the customer's name so the driver
+		// app can render a meaningful card instead of bare IDs.
+		raw, err := callServiceRaw("GET", ratingSvc+"/pending-ratings/"+userID+"?role=driver", nil)
+		if err != nil {
+			c.JSON(http.StatusOK, []interface{}{})
+			return
+		}
+		list, _ := raw.([]interface{})
+		nameCache := map[string]string{}
+		out := make([]interface{}, 0, len(list))
+		for _, it := range list {
+			item, ok := it.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			if tripID, _ := item["trip_id"].(string); tripID != "" {
+				if trip, err := callService("GET", tripSvc+"/trips/"+tripID, nil); err == nil {
+					for _, k := range []string{"pickup_lat", "pickup_lng", "dest_lat", "dest_lng", "service_type", "final_price"} {
+						if v, ok := trip[k]; ok {
+							item[k] = v
+						}
+					}
+				}
+			}
+			if custID, _ := item["customer_id"].(string); custID != "" {
+				if n, ok := nameCache[custID]; ok {
+					item["customer_name"] = n
+				} else if u, err := callService("GET", userSvc+"/users/"+custID, nil); err == nil {
+					name, _ := u["display_name"].(string)
+					if name == "" {
+						name, _ = u["name"].(string)
+					}
+					nameCache[custID] = name
+					item["customer_name"] = name
+				}
+			}
+			out = append(out, item)
+		}
+		c.JSON(http.StatusOK, out)
 	})
 
 	r.POST("/drivers/ratings/:id", func(c *gin.Context) {
