@@ -119,12 +119,19 @@ func main() {
 	locationSvc := config.GetEnv("LOCATION_SERVICE_URL", "http://localhost:9083")
 	tripSvc := config.GetEnv("TRIP_SERVICE_URL", "http://localhost:9085")
 	matchingSvc := config.GetEnv("MATCHING_SERVICE_URL", "http://localhost:9084")
+	// The live services (location, matching, trip) are fronted by the
+	// realtime-gateway; the api-gateway forwards their public prefixes there so
+	// there is a single owner for live traffic. The direct service URLs above
+	// stay for the composed /rides orchestration this gateway performs itself.
+	realtimeGW := config.GetEnv("REALTIME_GW_URL", "http://localhost:9081")
 	ratingSvc := config.GetEnv("RATING_SERVICE_URL", "http://localhost:9087")
 	messageSvc := config.GetEnv("MESSAGE_SERVICE_URL", "http://localhost:9091")
 	userProxy = newProxy(userSvc)
-	locationProxy = newProxy(locationSvc)
-	tripProxy = newProxy(tripSvc)
-	matchingProxy = newProxy(matchingSvc)
+	// Live services are fronted by the realtime-gateway; public /location,
+	// /trips and /match traffic is forwarded there.
+	locationProxy = newProxy(realtimeGW)
+	tripProxy = newProxy(realtimeGW)
+	matchingProxy = newProxy(realtimeGW)
 	ratingProxy = newProxy(ratingSvc)
 	messageProxy = newProxy(messageSvc)
 
