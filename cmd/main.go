@@ -125,7 +125,6 @@ func main() {
 	// stay for the composed /rides orchestration this gateway performs itself.
 	realtimeGW := config.GetEnv("REALTIME_GW_URL", "http://localhost:9081")
 	ratingSvc := config.GetEnv("RATING_SERVICE_URL", "http://localhost:9087")
-	messageSvc := config.GetEnv("MESSAGE_SERVICE_URL", "http://localhost:9091")
 	userProxy = newProxy(userSvc)
 	// Live services are fronted by the realtime-gateway; public /location,
 	// /trips and /match traffic is forwarded there.
@@ -133,7 +132,10 @@ func main() {
 	tripProxy = newProxy(realtimeGW)
 	matchingProxy = newProxy(realtimeGW)
 	ratingProxy = newProxy(ratingSvc)
-	messageProxy = newProxy(messageSvc)
+	// Chat is a live service — its REST surface is fronted by the
+	// realtime-gateway; the gateway still enforces auth on /messages before
+	// forwarding.
+	messageProxy = newProxy(realtimeGW)
 
 	r := gin.Default()
 
