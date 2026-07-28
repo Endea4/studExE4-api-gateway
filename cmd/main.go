@@ -139,6 +139,19 @@ func main() {
 
 	r := gin.Default()
 
+	// Allows the temporary customer web app (bidding/chat/location tracking,
+	// hosted as a static file off-domain) to call this gateway cross-origin.
+	r.Use(func(c *gin.Context) {
+		c.Header("Access-Control-Allow-Origin", "*")
+		c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+		c.Header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		if c.Request.Method == "OPTIONS" {
+			c.AbortWithStatus(http.StatusNoContent)
+			return
+		}
+		c.Next()
+	})
+
 	r.GET("/", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"service": "api-gateway", "status": "running"})
 	})
