@@ -105,6 +105,7 @@ var (
 	matchingProxy gin.HandlerFunc
 	ratingProxy   gin.HandlerFunc
 	messageProxy  gin.HandlerFunc
+	wsProxy       gin.HandlerFunc
 )
 
 // @title StudEx API Gateway
@@ -136,6 +137,10 @@ func main() {
 	// realtime-gateway; the gateway still enforces auth on /messages before
 	// forwarding.
 	messageProxy = newProxy(realtimeGW)
+	// So browser clients (e.g. the temporary bidding/chat/location web app)
+	// only ever need to know about this gateway, never realtime-gateway's
+	// own domain directly.
+	wsProxy = newProxy(realtimeGW)
 
 	r := gin.Default()
 
@@ -216,6 +221,8 @@ func main() {
 	// Chat routes trigger paid WhatsApp sends — require a valid driver token.
 	r.Any("/messages/*path", requireAuth(), messageProxy)
 	r.Any("/messages", requireAuth(), messageProxy)
+
+	r.Any("/ws", wsProxy)
 
 	// Bot admin proxy
 	botURL := config.GetEnv("WHATSAPP_BOT_URL", "http://localhost:9088")
