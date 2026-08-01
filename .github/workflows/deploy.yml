@@ -20,10 +20,15 @@ jobs:
       # Ships the binary to the exact bind-mounted path for the "gw" service
       # and recreates only that one container. Never touches the compose
       # file, any other service, or any other app on the shared host.
-      # Uses `up -d`, not `restart`: restart resumes the existing container
-      # with whatever env it was created with and does NOT re-read env_file,
-      # so any env var added/changed since creation would silently never
-      # take effect. `up -d` recreates against the current compose config.
+      # Uses `up -d --force-recreate`, not `restart`: restart resumes the
+      # existing container with whatever env it was created with and does
+      # NOT re-read env_file, so env changes since creation would silently
+      # never take effect. Plain `up -d` alone isn't enough either -- if
+      # Compose sees no config diff (e.g. only the bind-mounted binary on
+      # disk changed, not the compose file itself) it skips recreation
+      # entirely, so the new binary would sit on disk but never actually
+      # get loaded into a running process. --force-recreate guarantees a
+      # fresh container (and thus a fresh exec of the new binary) every time.
       - name: Deploy
         env:
           SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
@@ -44,4 +49,4 @@ jobs:
           ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new "$SSH_USER@$SSH_HOST" \
             "chmod +x /home/AgentZcy/endea4-services/gw.new && \
              mv /home/AgentZcy/endea4-services/gw.new /home/AgentZcy/endea4-services/gw && \
-             docker compose -f /home/AgentZcy/endea4-docker/docker-compose.yml up -d gw"
+             docker compose -f /home/AgentZcy/endea4-docker/docker-compose.yml up -d --force-recreate gw"
