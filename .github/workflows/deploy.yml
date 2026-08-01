@@ -18,8 +18,12 @@ jobs:
         run: GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o gw ./cmd
 
       # Ships the binary to the exact bind-mounted path for the "gw" service
-      # and restarts only that one container. Never touches the compose file,
-      # any other service, or any other app on the shared host.
+      # and recreates only that one container. Never touches the compose
+      # file, any other service, or any other app on the shared host.
+      # Uses `up -d`, not `restart`: restart resumes the existing container
+      # with whatever env it was created with and does NOT re-read env_file,
+      # so any env var added/changed since creation would silently never
+      # take effect. `up -d` recreates against the current compose config.
       - name: Deploy
         env:
           SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
@@ -40,4 +44,4 @@ jobs:
           ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new "$SSH_USER@$SSH_HOST" \
             "chmod +x /home/AgentZcy/endea4-services/gw.new && \
              mv /home/AgentZcy/endea4-services/gw.new /home/AgentZcy/endea4-services/gw && \
-             docker compose -f /home/AgentZcy/endea4-docker/docker-compose.yml restart gw"
+             docker compose -f /home/AgentZcy/endea4-docker/docker-compose.yml up -d gw"
