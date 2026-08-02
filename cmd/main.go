@@ -32,6 +32,23 @@ func newProxy(target string) gin.HandlerFunc {
 		logErr("proxy URL parse failed: target=%s err=%v", target, err)
 	}
 	proxy := httputil.NewSingleHostReverseProxy(u)
+	// Some upstreams (e.g. realtime-gateway) run their own CORS middleware
+	// for when they're hit directly. ReverseProxy copies the upstream's
+	// response headers additively on top of whatever this gateway's own
+	// CORS middleware already set, so every proxied route ends up with
+	// duplicated Access-Control-* values -- which browsers reject outright
+	// ("Failed to fetch") even though the underlying request succeeded.
+	// Strip the upstream's copies so this gateway is the single source of
+	// truth for CORS on anything that passes through it.
+	proxy.ModifyResponse = func(res *http.Response) error {
+		res.Header.Del("Access-Control-Allow-Origin")
+		res.Header.Del("Access-Control-Allow-Methods")
+		res.Header.Del("Access-Control-Allow-Headers")
+		res.Header.Del("Access-Control-Allow-Credentials")
+		res.Header.Del("Access-Control-Expose-Headers")
+		res.Header.Del("Vary")
+		return nil
+	}
 	return func(c *gin.Context) {
 		c.Request.URL.Host = u.Host
 		c.Request.URL.Scheme = u.Scheme
