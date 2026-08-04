@@ -10,6 +10,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/Endea4/studExE4-api-gateway/internal/shared/config"
@@ -278,6 +279,9 @@ type rideRequestBody struct {
 	DestLng       float64 `json:"dest_lng" binding:"required"`
 	ServiceType   string  `json:"service_type"`
 	GenderPref    string  `json:"gender_pref"`
+	// RainLevel is optional (0-4); no current UI collects it, so it simply
+	// defaults to 0 (no rain surcharge) until a future input is added.
+	RainLevel int `json:"rain_level"`
 }
 
 func ridesRequestBFF(c *gin.Context, matchingSvc, userSvc, tripSvc string) {
@@ -287,9 +291,7 @@ func ridesRequestBFF(c *gin.Context, matchingSvc, userSvc, tripSvc string) {
 		return
 	}
 
-	cfg := pricing.GetConfig(req.ServiceType)
-	distance := pricing.CalculateDistance(req.PickupLat, req.PickupLng, req.DestLat, req.DestLng)
-	breakdown := pricing.CalculatePrice(cfg, distance)
+	breakdown := pricing.CalculateFee(req.PickupLat, req.PickupLng, req.DestLat, req.DestLng, req.RainLevel, time.Now().Hour())
 
 	attributes := map[string]interface{}{}
 	if req.GenderPref != "" {
@@ -333,15 +335,17 @@ func priceEstimateBFF(c *gin.Context) {
 		DestLat     float64 `form:"dest_lat" binding:"required"`
 		DestLng     float64 `form:"dest_lng" binding:"required"`
 		ServiceType string  `form:"service_type"`
+		// RainLevel is optional (0-4); no current UI collects it, so it
+		// simply defaults to 0 (no rain surcharge) until a future input is
+		// added.
+		RainLevel int `form:"rain_level"`
 	}
 	if err := c.ShouldBindQuery(&query); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
-	cfg := pricing.GetConfig(query.ServiceType)
-	distance := pricing.CalculateDistance(query.OriginLat, query.OriginLng, query.DestLat, query.DestLng)
-	breakdown := pricing.CalculatePrice(cfg, distance)
+	breakdown := pricing.CalculateFee(query.OriginLat, query.OriginLng, query.DestLat, query.DestLng, query.RainLevel, time.Now().Hour())
 
 	c.JSON(http.StatusOK, breakdown)
 }
