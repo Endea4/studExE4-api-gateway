@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,11 +13,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gin-gonic/gin"
-	"github.com/Endea4/studExE4-api-gateway/internal/shared/config"
-	"github.com/google/uuid"
-	"github.com/Endea4/studExE4-api-gateway/internal/shared/pricing"
 	"github.com/Endea4/studExE4-api-gateway/internal/shared/auth"
+	"github.com/Endea4/studExE4-api-gateway/internal/shared/config"
+	"github.com/Endea4/studExE4-api-gateway/internal/shared/pricing"
+	"github.com/Endea4/studExE4-api-gateway/internal/weather"
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 
 	_ "github.com/Endea4/studExE4-api-gateway/docs"
 	swaggerFiles "github.com/swaggo/files"
@@ -124,6 +126,12 @@ var (
 	ratingProxy   gin.HandlerFunc
 	messageProxy  gin.HandlerFunc
 	wsProxy       gin.HandlerFunc
+	// weatherProvider backs the rain surcharge input to pricing.CalculateFee.
+	// Polled in the background (see main) rather than fetched per-request, so
+	// a slow/unavailable weather API never adds latency to a ride request.
+	// Assigned inside main(), after config.LoadConfig() -- a package-level
+	// initializer would run before that .env load and could miss the key.
+	weatherProvider *weather.Provider
 )
 
 // @title StudEx API Gateway
@@ -134,6 +142,12 @@ var (
 // @schemes http https
 func main() {
 	config.LoadConfig()
+	weatherProvider = weather.NewProvider(
+		config.GetEnv("OPENWEATHER_API_KEY", ""),
+		pricing.Zones[0].Lat, pricing.Zones[0].Lng,
+		2*time.Minute,
+	)
+	go weatherProvider.Start(context.Background())
 	userSvc := config.GetEnv("USER_SERVICE_URL", "http://localhost:9086")
 	locationSvc := config.GetEnv("LOCATION_SERVICE_URL", "http://localhost:9083")
 	tripSvc := config.GetEnv("TRIP_SERVICE_URL", "http://localhost:9085")
@@ -279,8 +293,9 @@ type rideRequestBody struct {
 	DestLng       float64 `json:"dest_lng" binding:"required"`
 	ServiceType   string  `json:"service_type"`
 	GenderPref    string  `json:"gender_pref"`
-	// RainLevel is optional (0-4); no current UI collects it, so it simply
-	// defaults to 0 (no rain surcharge) until a future input is added.
+	// RainLevel is optional (0-4). Zero/omitted defers to the live
+	// weatherProvider reading; a caller can still send an explicit non-zero
+	// value to override it (e.g. testing the rain surcharge on demand).
 	RainLevel int `json:"rain_level"`
 }
 
@@ -291,7 +306,11 @@ func ridesRequestBFF(c *gin.Context, matchingSvc, userSvc, tripSvc string) {
 		return
 	}
 
-	breakdown := pricing.CalculateFee(req.PickupLat, req.PickupLng, req.DestLat, req.DestLng, req.RainLevel, time.Now().Hour())
+	rainLevel := req.RainLevel
+	if rainLevel == 0 {
+		rainLevel = weatherProvider.RainLevel()
+	}
+	breakdown := pricing.CalculateFee(req.PickupLat, req.PickupLng, req.DestLat, req.DestLng, rainLevel, time.Now().Hour())
 
 	attributes := map[string]interface{}{}
 	if req.GenderPref != "" {
@@ -335,9 +354,10 @@ func priceEstimateBFF(c *gin.Context) {
 		DestLat     float64 `form:"dest_lat" binding:"required"`
 		DestLng     float64 `form:"dest_lng" binding:"required"`
 		ServiceType string  `form:"service_type"`
-		// RainLevel is optional (0-4); no current UI collects it, so it
-		// simply defaults to 0 (no rain surcharge) until a future input is
-		// added.
+		// RainLevel is optional (0-4). Zero/omitted defers to the live
+		// weatherProvider reading; a caller can still send an explicit
+		// non-zero value to override it (e.g. testing the rain surcharge on
+		// demand).
 		RainLevel int `form:"rain_level"`
 	}
 	if err := c.ShouldBindQuery(&query); err != nil {
@@ -345,7 +365,11 @@ func priceEstimateBFF(c *gin.Context) {
 		return
 	}
 
-	breakdown := pricing.CalculateFee(query.OriginLat, query.OriginLng, query.DestLat, query.DestLng, query.RainLevel, time.Now().Hour())
+	rainLevel := query.RainLevel
+	if rainLevel == 0 {
+		rainLevel = weatherProvider.RainLevel()
+	}
+	breakdown := pricing.CalculateFee(query.OriginLat, query.OriginLng, query.DestLat, query.DestLng, rainLevel, time.Now().Hour())
 
 	c.JSON(http.StatusOK, breakdown)
 }
@@ -399,9 +423,9 @@ func rematchBFF(c *gin.Context, matchingSvc, tripSvc string) {
 	}
 
 	c.JSON(http.StatusAccepted, gin.H{
-		"trip_id":     tripID,
-		"request_id":  matchResp["request_id"],
-		"status":      "searching",
+		"trip_id":    tripID,
+		"request_id": matchResp["request_id"],
+		"status":     "searching",
 	})
 }
 
